@@ -240,42 +240,33 @@ export function nextMsgSeq() {
 const RETRYABLE_ERR_CODES = new Set([429, 500, 50055001, 1100300, 1100499, 40054100])
 
 /**
- * 给一个群发文本消息（msg_type=0）。
- * - 有 msgId 时为被动回复（60 分钟内有效，每消息最多 5 次；群主/管理员管理机器人时 50 次）
- * - 无 msgId 时为主动推送（受频控：Bot 维度 60qpm/30qpm，单群 20qpm、1000 条/天）
- * 返回 { ok, status, json, errCode, message }；不会抛异常（网络异常除外，异常也被捕获成 ok=false）。
+ * 发送群消息的通用重试逻辑（文本 / Markdown 共用）。
+ * buildBody(seq) 每次重试重新构造 body，便于 40054005 时换 msg_seq。
+ * 返回 { ok, status, json, errCode, message }；不会抛异常（网络异常也被捕获成 ok=false）。
  */
-export async function sendGroupText({
+async function sendGroupPayload({
   token,
   groupOpenid,
-  content,
+  buildBody,
   msgId,
   msgSeq,
   apiBase,
   retries = 3,
   log = () => {},
 } = {}) {
-  if (!groupOpenid) throw new Error('sendGroupText 需要 groupOpenid')
-  if (typeof content !== 'string' || !content.trim()) throw new Error('sendGroupText 需要非空 content')
+  if (!groupOpenid) throw new Error('sendGroupMessage 需要 groupOpenid')
+  if (typeof buildBody !== 'function') throw new Error('sendGroupMessage 需要 buildBody')
   const bases = apiBase ? [apiBase] : null
   let last = null
   let seq = msgId ? (msgSeq ?? 1) : (msgSeq ?? nextMsgSeq())
 
   for (let attempt = 1; attempt <= retries; attempt += 1) {
-    const body = { msg_type: 0, content }
-    if (msgId) {
-      body.msg_id = msgId
-      body.msg_seq = seq
-    } else {
-      // 主动推送也带上 msg_seq，降低平台侧按序去重的概率
-      body.msg_seq = seq
-    }
     let r
     try {
       r = await callOpenApi(`/v2/groups/${encodeURIComponent(groupOpenid)}/messages`, {
         method: 'POST',
         token,
-        body,
+        body: buildBody(seq),
         bases,
         log,
       })
@@ -309,6 +300,76 @@ export async function sendGroupText({
     return last
   }
   return last
+}
+
+/**
+ * 给一个群发文本消息（msg_type=0）。
+ * - 有 msgId 时为被动回复（60 分钟内有效，每消息最多 5 次；群主/管理员管理机器人时 50 次）
+ * - 无 msgId 时为主动推送（受频控：Bot 维度 60qpm/30qpm，单群 20qpm、1000 条/天）
+ */
+export function sendGroupText({
+  token,
+  groupOpenid,
+  content,
+  msgId,
+  msgSeq,
+  apiBase,
+  retries = 3,
+  log = () => {},
+} = {}) {
+  if (typeof content !== 'string' || !content.trim()) throw new Error('sendGroupText 需要非空 content')
+  return sendGroupPayload({
+    token,
+    groupOpenid,
+    msgId,
+    msgSeq,
+    apiBase,
+    retries,
+    log,
+    buildBody: (seq) => ({
+      msg_type: 0,
+      content,
+      // 主动推送也带上 msg_seq，降低平台侧按序去重的概率
+      msg_seq: seq,
+      ...(msgId ? { msg_id: msgId } : {}),
+    }),
+  })
+}
+
+/**
+ * 给一个群发 Markdown 消息（msg_type=2）。
+ * - 自定义 Markdown 已对群聊开放，无需模板；
+ * - forceVerifyImageResource：图片转存失败时整条消息失败（默认 false，图片失败不影响文字）。
+ */
+export function sendGroupMarkdown({
+  token,
+  groupOpenid,
+  content,
+  forceVerifyImageResource = false,
+  msgId,
+  msgSeq,
+  apiBase,
+  retries = 3,
+  log = () => {},
+} = {}) {
+  if (typeof content !== 'string' || !content.trim()) throw new Error('sendGroupMarkdown 需要非空 content')
+  const markdown = { content }
+  if (forceVerifyImageResource) markdown.force_verify_image_resource = true
+  return sendGroupPayload({
+    token,
+    groupOpenid,
+    msgId,
+    msgSeq,
+    apiBase,
+    retries,
+    log,
+    buildBody: (seq) => ({
+      msg_type: 2,
+      markdown,
+      msg_seq: seq,
+      ...(msgId ? { msg_id: msgId } : {}),
+    }),
+  })
 }
 
 export function sleep(ms) {

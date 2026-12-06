@@ -1,22 +1,33 @@
 # QQ文档-QQ群消息自动化
 
 ## 一期需求：许愿池定时提醒
-**基于github actions，支持定时向多个QQ群发送固定文本消息**。
+**基于 GitHub Actions，定时向多个 QQ 群发送许愿池提醒**。默认用 Markdown，并额外带一条
+「随机曝光」条目（含图片），让非头部条目也有机会被看到；算法与图片链路见下文「随机曝光（Markdown + 图片）」。
 
-参考 https://github.com/Aik358/dsh-auto-memory 中 /.github/workflows/group-digest.yml 和 .github/scripts/group-digest.mjs ，实现定时向QQ群发送固定文本消息。
+参考 https://github.com/Aik358/dsh-auto-memory 中 /.github/workflows/group-digest.yml 和 .github/scripts/group-digest.mjs ，
+在其基础上扩展了读表、随机轮转和 QQ 素材库图片。
 QQ_BOT_APP_ID 和 QQ_BOT_APP_SECRET 已经写入本地 ../env-secrets.sh 或 github secrets 中。
 
 所需的群 openid 需要先用 .github/scripts/qq-capture-openid.mjs 抓取。
 
-官方 API 参考文档，可用于检验参考repo中的脚本是否符合需求：
+官方 API 参考文档：
 - 获取access_token： https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html
 - API 调用指南： https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/api-call-guide.html
 - 发送群聊消息： https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html
+- Markdown 消息： https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html
+- 素材管理： https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html
 
-消息文本：
-```
-许愿池：可以在这里许愿想要的娃，想要人数多的娃会优先推动饼饼立项开团
-https://docs.qq.com/smartsheet/{{QQ_DOC_FILE_ID}}?tab={{QQ_DOC_SHEET_ID}}&viewId=vQSJ4P
+消息形态（随机条目每条提醒不同；没有图片的条目会省略图片行）：
+```markdown
+## 许愿池青睐之光
+
+![40cm 广町七深 #240px #255px](qqbot-media://image/v1/...)
+
+**40cm 广町七深**
+复刻 · 6 人想要
+
+许愿池：可以在这里许愿想要的娃，想要人数多的娃会优先推动饼饼立项开团。
+[打开许愿池](https://docs.qq.com/smartsheet/{{QQ_DOC_FILE_ID}}?tab={{QQ_DOC_SHEET_ID}}&viewId=vQSJ4P)
 ```
 
 
@@ -64,16 +75,19 @@ https://docs.qq.com/smartsheet/{{QQ_DOC_FILE_ID}}?tab={{QQ_DOC_SHEET_ID}}&viewId
 ```
 .github/
 ├── messages/
-│   ├── xuyuanchi-reminder.txt      一期固定文案（改文案只改这里）
+│   ├── xuyuanchi-reminder.md       一期 Markdown 模板（{{RANDOM_BODY}} + 文档链接占位符）
+│   ├── xuyuanchi-reminder.txt      一期纯文本兜底/覆盖文案（--no-random 或降级时用）
 │   └── xuyuanchi-settle.txt        二期结算文案模板（{{SETTLE_BODY}} + 文档链接占位符）
 ├── scripts/
-│   ├── qq-bot-api.mjs              共享封装：access_token / 网关 / 发群消息 / 群信息 / env 文件解析
-│   ├── qq-broadcast.mjs            共享封装：群列表解析 / 群名查询 / 主动推送预检 / 逐群广播
+│   ├── qq-bot-api.mjs              共享封装：access_token / 网关 / 发文本与 Markdown / 群信息 / env 文件解析
+│   ├── qq-broadcast.mjs            共享封装：群列表解析 / 群名查询 / 主动推送预检 / 逐群广播 / Markdown 降级
 │   ├── qq-doc-smartsheet.mjs       共享封装：腾讯文档智能表字段、记录查询（含 fileID 转换、翻页）
+│   ├── qq-wishpool.mjs             共享封装：许愿池归一化 / 分区排序 / 无状态随机曝光轮转
+│   ├── qq-media-image.mjs          共享封装：腾讯文档图片 → QQ 素材库（qqbot-media://）
 │   ├── qq-capture-openid.mjs       一次性：抓群 group_openid（WebSocket 监听群事件）
 │   ├── qq-check-env.mjs            环境自检，可 --send-test 实测发送
-│   ├── group-digest.mjs            一期：向多个群发送固定文本
-│   └── group-settle.mjs            二期：拉智能表 → 分组排序 → 发送结算文案
+│   ├── group-digest.mjs            一期：拉许愿池 → 随机曝光 + Markdown 提醒
+│   └── group-settle.mjs            二期：拉智能表 → 分组排序 → 发送结算文案（纯文本）
 ├── workflows/
 │   ├── group-digest.yml            一期定时任务
 │   ├── group-settle.yml            二期定时任务
@@ -113,7 +127,8 @@ node .github/scripts/qq-check-env.mjs --env-file ../env-secrets.sh --send-test "
 ### 仓库 Secrets
 
 > 仓库是公开的，所以**文档链接不落明文**：模板里用 `{{QQ_DOC_FILE_ID}}` / `{{QQ_DOC_SHEET_ID}}` 占位，
-> 运行时由 Secrets 注入；Actions 日志里也会把这两个值打码（拼出来的 URL 本身不是 secret，不会被自动隐藏）。
+> 运行时由 Secrets 注入；Actions 日志里也会把这两个值、以及 `qqbot-media://` 引用打码
+> （拼出来的 URL 本身不是 secret，不会被自动隐藏）。
 
 Settings → Secrets and variables → Actions → **Secrets**：
 
@@ -124,15 +139,107 @@ Settings → Secrets and variables → Actions → **Secrets**：
 | `QQ_GROUP_OPENID` | 群 openid，多个群用英文逗号分隔，例如 `A1B2...,C3D4...` |
 | `QQ_DOC_FILE_ID` | 腾讯文档智能表 fileId（拼文档链接用） |
 | `QQ_DOC_SHEET_ID` | 智能表 sheetId（拼文档链接用） |
+| `QQ_DOC_ACCESS_TOKEN` | 腾讯文档 OAuth2 access_token（随机条目/图片需要；二期也用） |
+| `QQ_DOC_CLIENT_ID` | 腾讯文档应用 Client-Id |
+| `QQ_DOC_OPEN_ID` | 授权用户 Open-Id |
+
+一期现在也会读表（随机条目），所以二期那三个文档凭据也要配。没配/过期时提醒仍会发，但会降级为纯文本，
+并让 Actions 变红（退出码 1）提醒去补配置。
 
 ### 文案与链接占位符
 
-- 文案在 [.github/messages/xuyuanchi-reminder.txt](.github/messages/xuyuanchi-reminder.txt)，改文案只改这个文件。
+- 默认文案在 [.github/messages/xuyuanchi-reminder.md](.github/messages/xuyuanchi-reminder.md)：
+  `{{RANDOM_BODY}}` 由脚本填入随机条目，`{{QQ_DOC_FILE_ID}}` / `{{QQ_DOC_SHEET_ID}}` 运行时注入。
+- [.github/messages/xuyuanchi-reminder.txt](.github/messages/xuyuanchi-reminder.txt) 是纯文本兜底：
+  `--no-random`、`--text` / `--text-file` 覆盖、以及随机条目生成失败时用。
 - 支持 `{{变量名}}` 占位符，运行时从环境变量/Secrets 取值；**缺变量会直接报错退出**，不会把半截链接发出去。
 - 目前 `viewId` 仍是明文（单独一个 viewId 无法定位到文档，不构成可访问链接）；如果也要藏起来，加一个 `QQ_DOC_VIEW_ID` secret，再把模板里 `vQSJ4P` 换成 `{{QQ_DOC_VIEW_ID}}` 即可，脚本无需改动。
-- 公开仓库的 Actions 日志默认对 file/sheet id 打码；本地跑默认显示全文，可用 `--show-text` 强制显示。
+- 公开仓库的 Actions 日志默认对 file/sheet id、`qqbot-media://` 引用打码；本地跑默认显示全文，可用 `--show-text` 强制显示。
 
-可选 **Variables**：`QQ_API_BASE`（默认 `https://api.bot.qq.com`）。
+可选 **Variables**：`QQ_API_BASE`（默认 `https://api.bot.qq.com`）、`QQ_DOC_API_BASE`（默认 `https://docs.qq.com`）。
+
+### 随机曝光（Markdown + 图片）
+
+默认每天 3 次提醒各带一条「随机曝光」：从许愿池里剔除每个分区前三后，按 `recordID` 稳定哈希排序、
+按 slot 轮转选一条，配一张 QQ 素材库图片。每日 slot 总数和当前 slot 编号都可以由外部 cron 传参，
+调整次数不用改代码。消息形态：
+
+```markdown
+## 许愿池青睐之光
+
+![40cm 广町七深 #240px #255px](qqbot-media://image/v1/...)
+
+**40cm 广町七深**
+复刻 · 6 人想要
+
+许愿池：可以在这里许愿想要的娃，想要人数多的娃会优先推动饼饼立项开团。
+[打开许愿池](https://docs.qq.com/smartsheet/...)
+```
+
+#### 为什么不是「剔除前三后等概率随机」
+
+`Math.random()` 实现最简单、也不需要状态，但它是独立同分布：没有覆盖保证，条目一多就有长尾。
+以 39 条有效记录、剔除 6 条前三后 33 条候选、1 条/天为例：
+
+| 方案 | 平均最长间隔 | 95 分位最长间隔 | 90 天覆盖率 |
+| --- | --- | --- | --- |
+| 等概率抽样 | 109 天 | 183 天 | 90.4% |
+| 稳定哈希 + 轮转 | 39 天 | 39 天 | 100% |
+| 等概率 + 前三每天变动 | 154.6 天 | 364 天 | 87.2% |
+| 轮转 + 前三每天变动 | 128.9 天 | 347 天 | 96.2% |
+
+（模拟 2000 次；轮转方案在候选集稳定时每条恰好每 N 个 slot 出现一次。）
+
+#### 轮转算法
+
+```
+候选集 = 有效记录 - 每个分区前三
+排序键 = SHA-256("wishpool:v1:" + recordID) 前 16 个 hex 字符
+order  = 候选集按排序键升序
+slot   = 上海日期序号 * slotsPerDay + slotIndex
+选中   = order[slot mod N]
+```
+
+- `slotsPerDay` 默认 3，`slotIndex` 从 0 开始；默认不传 `slotIndex` 时按 `09:24 / 15:47 / 20:23 → 0 / 1 / 2` 推断。
+- 外部 cron 可以传 `slots_per_day` / `slot_index`，例如每天 4 次：第 1 次传 `slot_index=0`，第 4 次传 `slot_index=3`。
+- 不同天始终用 `上海日期序号 * slotsPerDay` 区分；同一天的不同 slot 用 `slotIndex` 区分。
+- 修改 `slotsPerDay` 会让 slot 发生一次相位跳变（某些条目可能提前/延后出现），建议跨天调整。
+
+- `--slots-per-day N --slot-index K`：外部触发用；`slot = 上海日期序号 * N + K`。当前 33 条候选、每天 4 次约 8 天轮完。
+- `--slot day`：每天 1 条（多次提醒重复），33 条约 33 天轮完。
+- `--slot 123`：手动指定绝对 slot（补发/调试）；不能和 `--slots-per-day` / `--slot-index` 同时用。
+- 新条目按哈希插入，不打断已有条目的相对顺序；表格行顺序怎么改都不影响。
+- 同一个 slot 内重跑结果确定且相同，不会因 Actions 重试换一条。
+- **零持久状态**：不写文件、不用 Actions cache、不往文档里加隐藏列；代价是做不到严格「最久未曝光优先」。
+  真要做 LRU 得存 `lastShownAt`，会引入 repo 写权限/cache 失效/并发回滚等成本，当前每天几次的频率不值得。
+- 候选与二期结算共用同一套过滤（已立项、空娃名、无类别）和人数口径；前三数量可用 `--top` 调整。
+
+#### 图片：不要直接用腾讯文档 imageUrl
+
+- `imageUrl` 是「临时链接，有效期 24 小时」；实测 `docimg*.docs.qq.com` 有防盗链：
+  不带 `Referer: https://docs.qq.com/` 返回 **403**，带上才 200。
+- QQ 平台转存图片时不会带这个 Referer，实测直接发直链返回 **`40034141 图片转存失败`**
+  （开启 `force_verify_image_resource` 时整条消息不发送）。
+- 所以脚本改为：带 Referer 下载 → `POST /v2/media-images/prepare` → `PUT` 预签名 URL →
+  `POST /v2/media-images/complete` → Markdown 引用 `qqbot-media://image/v1/...`。
+  群里看不到文档原图 URL；素材 90 天滑动有效、按「recordID + 内容 md5」复用；
+  单机器人 100 张上限，接近上限会清理最旧的 `wishpool-` 素材（已发送消息不受影响）；
+  单图 10MB，支持 png/jpeg/gif/webp。
+- 一条记录有多张图时**只取图片数组第一张**，不会上传/发送多张；第一张没有 `imageUrl` 时就不带图。
+- 图片处理失败只影响图，不影响文字；没有图片的条目会发纯文字 Markdown。
+
+关于敏感信息：`imageUrl` 不携带 `access_token` / `fileID` / `sheetID` / 签名，不是文档访问凭证；
+但它本身是一张图的半公开临时直链（24h 内带 Referer 可取），所以**不把它写进群消息**，只在本机/Actions 内部下载。
+
+#### 开关与降级
+
+- `--no-random`：不添加随机条目，保持旧版纯文本提醒；workflow 输入 `random=false`。
+- `--no-image`：Markdown 但不带图。
+- `--image-source url`：直接用文档直链（仅用于验证 `40034141`，不建议生产）。
+- `--print-random`：打印候选数、slot、轮转位置和完整轮转顺序。
+- `--verify-image`：图片转存失败时让整条消息失败（默认 false，图片失败不影响文字）。
+- 降级链：文档接口/token 失败 → 旧纯文本提醒 + 退出码 1；图片失败 → 不带图；
+  Markdown 被平台拒绝（模板/URL/图片等错误码）→ 同一内容转纯文本重发；候选为空 → 旧纯文本。
 
 ### 触发方式（外部定时器 cron-job.org）
 
@@ -214,6 +321,21 @@ GitHub 调度恢复后想回到纯 GitHub：把 `schedule` 加回三份 workflow
 - 同一个时间点不要配重复 job，本实现没有跨运行的去重状态，重复触发会重复发消息。
 - 外部触发只负责「准点开始」，消息内容和数据口径不受影响（脚本不依赖运行时刻）。
 
+### 外部 cron 传入每日 slot 数
+
+`cron-job.org` 的 Request body 可以直接带 `inputs`，不需要改代码。以每天 4 次为例：
+
+| 当日第几次 | Request body |
+| --- | --- |
+| 第 1 次 | `{"ref":"main","inputs":{"slots_per_day":"4","slot_index":"0"}}` |
+| 第 2 次 | `{"ref":"main","inputs":{"slots_per_day":"4","slot_index":"1"}}` |
+| 第 3 次 | `{"ref":"main","inputs":{"slots_per_day":"4","slot_index":"2"}}` |
+| 第 4 次 | `{"ref":"main","inputs":{"slots_per_day":"4","slot_index":"3"}}` |
+
+- `slots_per_day=1` 可省略 `slot_index`（固定 0）；其他非 3 的值必须一起传 `slot_index`，否则脚本会直接报错退出（不会静默用 3）。`slot_index >= slots_per_day` 也会报错。
+- 不传这两个参数 = 旧的 3 槽行为（按 09:24 / 15:47 / 20:23 推断）。
+- 这两个参数只影响随机条目的 slot，不影响发送时间、群筛选和文案。
+
 ### 通知阈值（按群人数筛选）
 
 群规模差距大时（比如 2000 人 vs 300 人），可以让「小群少收、大群多收」：脚本会查
@@ -224,13 +346,13 @@ GitHub 调度恢复后想回到纯 GitHub：把 `schedule` 加回三份 workflow
 - 查不到人数（接口失败/无该字段）时按「不限制」处理并打 warning——宁可多打扰一次，也不漏掉大群
 - 阈值对**一次运行里的所有群**生效，所以「不同人数不同次数」的做法是：给不同时间点的 cron-job 传不同阈值
 
-当前群规模（2026-11-25 实测）：
+当前群规模（2026-12-07 实测）：
 
 | 群名 | 人数 |
 | --- | --- |
-| bad sob company | 1984 |
-| bsc第二帝国 | 311 |
-| BSC游戏/文字和聊天类 | 26 |
+| bad sob company | 1982 |
+| bsc第二帝国 | 313 |
+| BSC游戏/文字和聊天类 | 25 |
 
 例：小群每天只收 1 次提醒、大群照常 3 次——只改 cron-job 的 body：
 
@@ -254,8 +376,14 @@ node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --dry-run --m
 ### 本地验证
 
 ```bash
-# 只打印不发
+# 只打印不发（会读表、选随机条目；dry-run 不上传图片，用占位符预览排版）
 node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --dry-run
+
+# 看随机选择细节：候选数 / slot / 轮转位置 / 完整轮转顺序
+node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --dry-run --print-random
+
+# 关闭随机条目，回到旧版纯文本提醒
+node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --dry-run --no-random
 
 # 只看阈值效果（500 人以下的群会被跳过）
 node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --dry-run --min-members 500
@@ -263,8 +391,14 @@ node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --dry-run --m
 # 真实发送（群列表取 QQ_GROUP_OPENID，缺省时回退读 .local/qq-openids.json）
 node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh
 
-# 只发指定群 / 临时文案
+# 只发指定群 / 临时纯文本文案
 node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --group EEE7... --text "测试"
+
+# 验证腾讯文档直链确实不行（预期 40034141，失败时不会发出消息）
+node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --group EEE7... --image-source url --verify-image
+
+# 零依赖单元测试：排序稳定性、N 天全覆盖、slot、图片尺寸、Markdown 降级
+node --test .github/scripts/qq-wishpool.test.mjs
 ```
 
 ### 平台限制（2026-11 官方文档）
@@ -272,6 +406,11 @@ node .github/scripts/group-digest.mjs --env-file ../env-secrets.sh --group EEE7.
 - 主动消息频控：Bot 维度 60 qpm（企业/个人身份证认证）或 30 qpm（未认证）；单个群 20 qpm、每群每天最多接收 1000 条。
 - 被动回复（带 `msg_id`）：有效期 60 分钟，每条消息最多回复 5 次；机器人账号的管理员是群主/管理员时 50 次。
 - 文本消息含 URL 一般可用（已在真实群验证 `docs.qq.com` 链接可发）；若遇到 `40054010 不允许发送URL` 需要换文案形式。
+- 群聊 Markdown（`msg_type=2`）已对所有机器人开放，无需模板；图片用 `![说明 #宽px #高px](url)`。
+  Markdown 里的图片必须公网可访问，或先用 `qqbot-media://` 上传到素材库；平台会下载转存。
+- 腾讯文档图片直链实测 `40034141 图片转存失败`；本仓库已改为上传 QQ 素材库（见「随机曝光」）。
+- 素材库限制：单图 10MB、png/jpeg/gif/webp、单机器人 100 张、90 天滑动有效；脚本会按文件名复用并清理旧素材。
+- Markdown 被拒时脚本会按错误码降级为纯文本重发（`304036/40034124/40034141/40054010/...`）；频控/权限类错误不重发。
 - 常见错误码：`40034105` 无主动消息权限、`40034101/40054003` 机器人不在群、`40054100` 主动消息超频、`40054005` 消息被去重（脚本会自动换 `msg_seq` 重试）。
 - **群主开关（最常见的 40034105）**：新版 QQ 默认关闭机器人的「主动推送」，需要群主/管理员在群内找到机器人 → 资料页右上角设置 → 打开推送开关。
   可用 `GET /v2/groups/{group_openid}/bot_state` 查看 `allow_proactive_msg`；脚本已内置预检，会直接点名哪个群没开（`--no-preflight` 可关）。
@@ -320,7 +459,8 @@ https://docs.qq.com/smartsheet/{{QQ_DOC_FILE_ID}}?tab={{QQ_DOC_SHEET_ID}}&viewId
   如果某条记录是创建人自己点的 +1，理论口径会比推算值少 1（脚本可用 `--no-count-creator` 改成只数 +1）。
 - **已立项的娃会被过滤**：娃名或「状态通知」列命中关键字 `已立项` 就跳过（`--exclude-keyword` 可改、`--keep-established` 可关）。
 - 类别按**每组第一名的人数降序**排列；组内按人数降序、同人数保持表内原顺序。
-- 每日 API 配额（免费版 20000 次）：一次结算 ≈ 1 次转换 + 1 次字段 + 1 次记录，随便跑。
+- 归一化/人数口径/分组排序已抽到 [qq-wishpool.mjs](.github/scripts/qq-wishpool.mjs)，二期结算与一期随机曝光共用；重构后结算输出逐字段保持一致。
+- 每日 API 配额（免费版 20000 次）：一次结算 ≈ 1 次转换 + 1 次字段 + 1 次记录；一期每次提醒也读一次表（3 次/天），图片首次上传 3 次素材 API、之后按文件名复用只 1 次列表查询，配额仍远低于上限。
 
 ### 本地验证
 

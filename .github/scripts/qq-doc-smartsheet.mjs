@@ -122,7 +122,8 @@ export async function resolveFileId(cfg, { log = () => {} } = {}) {
   if (!cfg.fileId) throw new Error('缺少 QQ_DOC_FILE_ID')
   if (cfg.fileId.includes('$')) return cfg.fileId
   const real = await encodedIdToFileId(cfg, cfg.fileId, { log })
-  log(`[doc-api] fileID 转换：${cfg.fileId} → ${real}`)
+  // 公开仓库的 Actions 日志是公开的：不打印 encodedID / fileID 明文
+  log('[doc-api] fileID 转换完成（值已隐藏）')
   cfg.fileId = real
   return real
 }

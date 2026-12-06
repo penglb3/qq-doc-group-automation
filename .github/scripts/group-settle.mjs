@@ -3,7 +3,7 @@
  * group-settle.mjs — 二期：许愿池自动结算。
  *
  * 流程：
- *   1. 腾讯文档智能表 OpenAPI 拉字段 + 全部记录
+ *   1. 腾讯文档智能表 OpenAPI 拉字段 + 全部记录（共享 qq-wishpool.mjs）
  *   2. 按「类别」分组，按「总想要人数」降序取每组前 N（默认 3）条
  *   3. 按 .github/messages/xuyuanchi-settle.txt 模板拼文案（文档链接占位符运行时注入）
  *   4. 广播到 QQ_GROUP_OPENID 里的所有群
@@ -42,7 +42,7 @@
  * 退出码：0 成功；1 发送失败/被跳过；2 配置或数据异常。
  */
 import process from 'node:process'
-import { readFileSync, existsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -54,15 +54,8 @@ import {
   redactEnvValues,
 } from './qq-bot-api.mjs'
 import { broadcastText, parseMinMembers, printBroadcastSummary, resolveGroupList } from './qq-broadcast.mjs'
-import {
-  assertDocConfig,
-  cellNumber,
-  cellText,
-  findField,
-  getAllFields,
-  getAllRecords,
-  readDocConfig,
-} from './qq-doc-smartsheet.mjs'
+import { assertDocConfig, readDocConfig } from './qq-doc-smartsheet.mjs'
+import { DEFAULT_FIELD_NAMES, loadWishPool } from './qq-wishpool.mjs'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..')
@@ -120,6 +113,7 @@ try {
 }
 const DOC_ENV_NAMES = ['QQ_DOC_FILE_ID', 'QQ_DOC_SHEET_ID']
 const FIELD_NAMES = {
+  ...DEFAULT_FIELD_NAMES,
   category: typeof args['category-field'] === 'string' ? args['category-field'] : '类别',
   name: typeof args['name-field'] === 'string' ? args['name-field'] : '娃名',
   count: typeof args['count-field'] === 'string' ? args['count-field'] : '总想要人数',
@@ -130,98 +124,22 @@ const FIELD_NAMES = {
 const KEEP_ESTABLISHED = Boolean(args['keep-established'])
 const EXCLUDE_KEYWORD = typeof args['exclude-keyword'] === 'string' ? args['exclude-keyword'] : '已立项'
 
-/** 「+1 我也想要！」字段是 userId 数组，按 userId 去重 */
-function plusOneUsers(value) {
-  if (!Array.isArray(value)) return []
-  const ids = new Set()
-  for (const item of value) {
-    const id = typeof item === 'object' && item ? (item.userId ?? item.id ?? JSON.stringify(item)) : String(item)
-    if (id) ids.add(String(id))
-  }
-  return [...ids]
-}
-
 async function main() {
   log('================ 许愿池结算（二期） ================')
   log(`时间     : ${new Date().toISOString()}（本地 ${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}）`)
   log(`模式     : ${DRY_RUN ? 'DRY-RUN（只计算不发）' : '真实发送'}`)
   log(`每组 Top : ${TOP_N}；人数口径：${COUNT_CREATOR ? '+1 去重人数 + 创建人' : '仅 +1 去重人数'}`)
 
-  // 1. 拉字段与记录
-  const fields = await getAllFields(docCfg, { log })
-  log(`[settle] 字段 ${fields.length} 个：${fields.map((f) => f.fieldTitle).join(' / ')}`)
-
-  const categoryField = findField(fields, FIELD_NAMES.category)
-  const nameField = findField(fields, FIELD_NAMES.name)
-  const countField = findField(fields, FIELD_NAMES.count)
-  const plusOneField = findField(fields, FIELD_NAMES.plusOne)
-  const statusField = findField(fields, FIELD_NAMES.status)
-
-  if (!categoryField) throw new Error(`找不到「类别」字段（${FIELD_NAMES.category}）`)
-  if (!nameField) throw new Error(`找不到「娃名」字段（${FIELD_NAMES.name}）`)
-  if (!plusOneField) throw new Error(`找不到「+1」字段（${FIELD_NAMES.plusOne}）`)
-  log(`[settle] 使用字段：类别=${categoryField.fieldTitle} / 娃名=${nameField.fieldTitle} / 人数=${countField ? countField.fieldTitle : '(用 +1 推算)'} / +1=${plusOneField.fieldTitle} / 状态=${statusField ? statusField.fieldTitle : '(无)'}`)
-  log(`[settle] 已立项过滤：${KEEP_ESTABLISHED ? '关闭（保留全部记录）' : `开启（关键字「${EXCLUDE_KEYWORD}」）`}`)
-
-  const { records, total } = await getAllRecords(docCfg, { log })
-  log(`[settle] 记录 ${records.length} 条（total=${total ?? '-'}）`)
-
-  // 2. 归一化
-  let fromFormula = 0
-  let computed = 0
-  let skippedEmptyName = 0
-  let skippedNoCategory = 0
-  let skippedEstablished = 0
-  const rows = []
-  for (const r of records) {
-    const values = r.values || {}
-    const name = cellText(values[nameField.fieldTitle])
-    if (!name) {
-      skippedEmptyName += 1
-      continue
-    }
-    const category = cellText(values[categoryField.fieldTitle])
-    if (!category) {
-      skippedNoCategory += 1
-      continue
-    }
-    // 已立项的娃不再参与许愿池结算（娃名或状态通知命中关键字即跳过）
-    const status = statusField ? cellText(values[statusField.fieldTitle]) : ''
-    if (!KEEP_ESTABLISHED && EXCLUDE_KEYWORD && (name.includes(EXCLUDE_KEYWORD) || status.includes(EXCLUDE_KEYWORD))) {
-      skippedEstablished += 1
-      continue
-    }
-    let count
-    const rawCount = countField ? values[countField.fieldTitle] : undefined
-    const formulaValue = rawCount === undefined || rawCount === null ? NaN : cellNumber(rawCount)
-    if (Number.isFinite(formulaValue) && rawCount !== undefined && rawCount !== null && formulaValue > 0) {
-      count = formulaValue
-      fromFormula += 1
-    } else {
-      const users = plusOneUsers(values[plusOneField.fieldTitle])
-      count = users.length + (COUNT_CREATOR ? 1 : 0)
-      computed += 1
-    }
-    rows.push({ recordID: r.recordID, category, name, count })
-  }
-  log(`[settle] 有效记录 ${rows.length} 条；人数来源：公式值 ${fromFormula} 条 / +1 推算 ${computed} 条`)
-  if (skippedEstablished) log(`[settle] 跳过已立项 ${skippedEstablished} 条`)
-  if (skippedEmptyName) log(`[settle] 跳过无娃名 ${skippedEmptyName} 条`)
-  if (skippedNoCategory) log(`[settle] 跳过无类别 ${skippedNoCategory} 条`)
-  if (rows.length === 0) throw new Error('没有可用记录（检查字段名是否匹配）')
-
-  // 3. 分组 + 排序（组内按人数降序，稳定排序保留表内原有顺序；类别按第一名人数降序）
-  const groups = new Map()
-  for (const row of rows) {
-    if (!groups.has(row.category)) groups.set(row.category, [])
-    groups.get(row.category).push(row)
-  }
-  const ranked = [...groups.entries()].map(([category, list], index) => {
-    const sorted = [...list].sort((a, b) => b.count - a.count)
-    return { category, total: list.length, top: sorted.slice(0, TOP_N), firstIndex: index }
+  // 1. 拉字段与记录 + 归一化 + 分组排序（与一期随机曝光共用）
+  const { ranked } = await loadWishPool(docCfg, {
+    fieldNames: FIELD_NAMES,
+    topN: TOP_N,
+    countCreator: COUNT_CREATOR,
+    excludeKeyword: EXCLUDE_KEYWORD,
+    keepEstablished: KEEP_ESTABLISHED,
+    tag: 'settle',
+    log,
   })
-  ranked.sort((a, b) => (b.top[0]?.count ?? 0) - (a.top[0]?.count ?? 0) || a.firstIndex - b.firstIndex)
-  log(`[settle] 类别 ${ranked.length} 个（按第一名人数降序）：${ranked.map((g) => `${g.category}(${g.total} 条/最高 ${g.top[0]?.count ?? 0})`).join(' / ')}`)
 
   if (PRINT_TABLE || DRY_RUN) {
     for (const g of ranked) {
@@ -230,7 +148,7 @@ async function main() {
     }
   }
 
-  // 4. 拼文案
+  // 2. 拼文案
   const body = ranked
     .map((g) =>
       [
@@ -271,7 +189,7 @@ async function main() {
     log(`[settle] 计算结果已写入 ${OUT_JSON}`)
   }
 
-  // 5. 发送
+  // 3. 发送
   const { groups: targetGroups, from: groupsFrom } = resolveGroupList({ argv: process.argv.slice(2), args })
   if (targetGroups.length === 0) {
     console.error('[settle] 没有可发送的群：请配置 secrets QQ_GROUP_OPENID，或用 --group 指定')

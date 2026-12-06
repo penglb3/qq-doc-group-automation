@@ -12,15 +12,37 @@ import { fileURLToPath } from 'node:url'
 import {
   getGroupBotState,
   getGroupInfo,
+  mask,
   parseGroupOpenids,
+  sendGroupMarkdown,
   sendGroupText,
   sleep,
-  mask,
 } from './qq-bot-api.mjs'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..')
 export const DEFAULT_CAPTURE_FILE = resolve(REPO_ROOT, '.local', 'qq-openids.json')
+
+/**
+ * Markdown 发送失败时，值得降级成纯文本重试的错误码：
+ * 模板权限、Markdown 语法、图片转存、URL 限制、消息过长等。
+ * 频控、机器人不在群、群主没开主动推送等降级也没用的错误不在其中。
+ */
+const MARKDOWN_FALLBACK_ERR_CODES = new Set([
+  22006, // 消息类型与内容不匹配
+  304036, // 无 Markdown 模板权限
+  340069, // 消息类型无效
+  40034004, // 富媒体信息转存失败
+  40034008, // markdown 参数有空值
+  40034009, // markdown 参数有换行符
+  40034010, // 模板参数含 markdown 语法
+  40034011, // 无效的 markdown 内容
+  40034124, // markdown 消息参数错误
+  40034127, // 无 markdown 模板权限
+  40034141, // 图片转存失败
+  40054007, // 消息长度超限
+  40054010, // 不允许发送 URL
+])
 
 /**
  * 解析要发往哪些群，优先级：--group 参数 > QQ_GROUP_OPENID/QQ_GROUP_OPENIDS > 抓取结果 JSON。
@@ -65,16 +87,21 @@ export function parseMinMembers(value) {
 }
 
 /**
- * 逐群广播文本。
+ * 逐群广播消息（纯文本 / Markdown）。
  * - minMembers：只发给 group_member_num >= 阈值的群（0 = 不限制；查不到人数时按不限制处理）
  * - preflight：先查 allow_proactive_msg，群主没开主动推送的直接跳过（避免 40034105）
  * - dryRun：只预检 + 打印，不发
+ * - markdown：传入时优先发 Markdown（msg_type=2）；发送失败且命中可降级错误码时用 fallbackText 重发纯文本
+ * - verifyImage：Markdown 图片转存失败时让整条消息失败（默认 false，图片失败不影响文字）
  * 返回 { results, okCount, blocked, skippedBySize, failed, exitCode }
  */
 export async function broadcastText({
   token,
   groups,
   text,
+  markdown = null,
+  fallbackText = null,
+  verifyImage = false,
   dryRun = false,
   preflight = true,
   lookupNames = true,
@@ -143,14 +170,44 @@ export async function broadcastText({
     }
 
     if (dryRun) {
-      log(`${tag} → 跳过发送（dry-run）`)
+      log(`${tag} → 跳过发送（dry-run${markdown ? '，Markdown' : ''}）`)
       results.push({ groupOpenid, groupName: info?.group_name || '', memberNum, ok: true, skipped: true })
       continue
     }
 
-    const r = await sendGroupText({ token, groupOpenid, content: text, log })
+    let r
+    let format = markdown ? 'markdown' : 'text'
+    if (markdown) {
+      r = await sendGroupMarkdown({
+        token,
+        groupOpenid,
+        content: markdown,
+        forceVerifyImageResource: verifyImage,
+        log,
+      })
+      // 只有“换成纯文本可能成功”的错误才降级；频控/权限类错误重发也是白发
+      if (!r.ok && fallbackText && MARKDOWN_FALLBACK_ERR_CODES.has(r.errCode)) {
+        warn(`${tag} ⚠ Markdown 发送失败（err_code=${r.errCode}），降级为纯文本重试`)
+        const t = await sendGroupText({ token, groupOpenid, content: fallbackText, log })
+        if (t.ok) {
+          r = t
+          format = 'text-fallback'
+        } else {
+          warn(`${tag} ❌ 纯文本降级也失败：err_code=${t.errCode ?? '-'} message=${t.message || '(无)'}`)
+          r = {
+            ...r,
+            message: `${r.message || ''}；纯文本降级失败：${t.message || t.errCode || '-'}`,
+            fallbackFailed: true,
+          }
+        }
+      }
+    } else {
+      r = await sendGroupText({ token, groupOpenid, content: text, log })
+    }
+
     if (r.ok) {
-      log(`${tag} ✅ 已发送（msg id=${r.json?.id ?? '-'}，msg_seq=${r.msgSeqUsed}）`)
+      const label = format === 'markdown' ? 'Markdown' : format === 'text-fallback' ? 'Markdown失败→纯文本' : '文本'
+      log(`${tag} ✅ 已发送（${label}，msg id=${r.json?.id ?? '-'}，msg_seq=${r.msgSeqUsed}）`)
     } else {
       warn(`${tag} ❌ 发送失败：err_code=${r.errCode ?? '-'} message=${r.message || '(无)'}`)
       if (r.errors) for (const e of r.errors) warn(`        ${e}`)
@@ -160,6 +217,8 @@ export async function broadcastText({
       groupName: info?.group_name || '',
       memberNum,
       ok: r.ok,
+      format,
+      fallbackFailed: Boolean(r.fallbackFailed),
       errCode: r.errCode,
       message: r.message,
       id: r.json?.id,

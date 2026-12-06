@@ -1,6 +1,9 @@
 name: group-digest(许愿池定时提醒)
 
-# 一期：按北京时间 09:24 / 15:47 / 20:23 向 QQ_GROUP_OPENID 里的所有群发送固定文本。
+# 一期：按北京时间 09:24 / 15:47 / 20:23 向 QQ_GROUP_OPENID 里的所有群发送许愿池提醒。
+# 默认 Markdown：固定提醒 + 一条「随机曝光」条目（带 QQ 素材库图片）。
+# 随机条目从许愿池剔除各分区前三后，按 recordID 稳定哈希排序、按 slot 轮转选出，无需持久状态。
+# 每日 slot 数 / 当前 slot 可由外部触发的 inputs（slots_per_day / slot_index）传入，改次数不用改代码。
 #
 # 触发方式（2026-11 起）：GitHub 原生 schedule 实测延迟 6–8 小时、甚至整天 0 次触发
 # （2026-11-23 全天 5 个时间点无一运行），已改用外部定时器 cron-job.org 准点调用
@@ -13,8 +16,12 @@ name: group-digest(许愿池定时提醒)
 #   QQ_GROUP_OPENID     群 openid，多个群用英文逗号分隔（用 qq-capture-openid.mjs 抓取）
 #   QQ_DOC_FILE_ID      腾讯文档智能表 fileId（拼文案里的文档链接用，仓库内不落明文）
 #   QQ_DOC_SHEET_ID     智能表 sheetId（同上）
+#   QQ_DOC_ACCESS_TOKEN 腾讯文档 OAuth2 access_token（随机条目/图片用）
+#   QQ_DOC_CLIENT_ID    腾讯文档应用 Client-Id
+#   QQ_DOC_OPEN_ID      授权用户 Open-Id
 # 可选 Variables：
 #   QQ_API_BASE         默认 https://api.bot.qq.com
+#   QQ_DOC_API_BASE     默认 https://docs.qq.com
 
 on:
   # 只有外部触发（cron-job.org）和手动触发；不要再加 schedule，原因见文件头
@@ -24,8 +31,20 @@ on:
         description: '只打印消息不实际发送'
         type: boolean
         default: false
+      random:
+        description: '在提醒中加入随机条目（默认 true）'
+        type: boolean
+        default: true
+      slots_per_day:
+        description: '每日 slot 总数（默认 3；配合 slot_index，可留空）'
+        required: false
+        default: ''
+      slot_index:
+        description: '当前 slot 编号（0 开始；留空则按 3 次提醒时间推断）'
+        required: false
+        default: ''
       text:
-        description: '覆盖消息文本（留空则用 .github/messages/xuyuanchi-reminder.txt）'
+        description: '覆盖消息文本（纯文本；留空则用 Markdown 模板 + 随机条目）'
         required: false
         default: ''
       min_members:
@@ -59,16 +78,31 @@ jobs:
           QQ_GROUP_OPENID: ${{ secrets.QQ_GROUP_OPENID }}
           QQ_DOC_FILE_ID: ${{ secrets.QQ_DOC_FILE_ID }}
           QQ_DOC_SHEET_ID: ${{ secrets.QQ_DOC_SHEET_ID }}
+          QQ_DOC_ACCESS_TOKEN: ${{ secrets.QQ_DOC_ACCESS_TOKEN }}
+          QQ_DOC_CLIENT_ID: ${{ secrets.QQ_DOC_CLIENT_ID }}
+          QQ_DOC_OPEN_ID: ${{ secrets.QQ_DOC_OPEN_ID }}
           QQ_API_BASE: ${{ vars.QQ_API_BASE }}
+          QQ_DOC_API_BASE: ${{ vars.QQ_DOC_API_BASE }}
           DIGEST_TEXT: ${{ github.event.inputs.text }}
           MIN_MEMBERS: ${{ github.event.inputs.min_members }}
+          SLOTS_PER_DAY: ${{ github.event.inputs.slots_per_day }}
+          SLOT_INDEX: ${{ github.event.inputs.slot_index }}
         run: |
           set -euo pipefail
           ARGS=()
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             ARGS+=(--dry-run)
           fi
+          if [ "${{ github.event.inputs.random }}" = "false" ]; then
+            ARGS+=(--no-random)
+          fi
           if [ -n "${MIN_MEMBERS}" ]; then
             ARGS+=(--min-members "${MIN_MEMBERS}")
+          fi
+          if [ -n "${SLOTS_PER_DAY}" ]; then
+            ARGS+=(--slots-per-day "${SLOTS_PER_DAY}")
+          fi
+          if [ -n "${SLOT_INDEX}" ]; then
+            ARGS+=(--slot-index "${SLOT_INDEX}")
           fi
           node .github/scripts/group-digest.mjs ${ARGS[@]+"${ARGS[@]}"}
