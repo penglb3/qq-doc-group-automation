@@ -3,8 +3,8 @@
  * qq-wishpool.mjs — 许愿池数据归一化、分区排序、以及「无状态随机曝光」轮转。
  *
  * 背景：
- *   - 一期提醒每天跑 3 次，想额外曝光一条非头部条目；
- *   - 最朴素的做法是「剔除各分区前三后等概率随机」，但 i.i.d. 抽样有长尾，
+ *   - 一期提醒每天跑几次，想额外曝光一条（头部/非头部都进池）；
+ *   - 最朴素的做法是「在全部有效记录里等概率随机」，但 i.i.d. 抽样有长尾，
  *     条目一多就会出现某些娃几周甚至几个月抽不到；
  *   - 这里用「按 recordID 稳定哈希排序 + 按 slot 轮转」：
  *       * 不需要任何持久状态（不写文件、不用 Actions cache）；
@@ -210,15 +210,6 @@ export function rankGroups(rows, { topN = 3 } = {}) {
   return ranked
 }
 
-/** 剔除每个分区的前 N 名，剩下的就是随机曝光的候选池 */
-export function exposureCandidates(rows, ranked) {
-  const excluded = new Set()
-  for (const group of ranked) {
-    for (const row of group.top) excluded.add(row.recordID)
-  }
-  return rows.filter((row) => !excluded.has(row.recordID))
-}
-
 /**
  * 稳定排序键：只用 recordID，不依赖行号/娃名。
  * 取 SHA-256 前 16 个 hex 字符（64 bit），碰撞概率可忽略。
@@ -330,6 +321,50 @@ export function pickExposure(candidates, { slot = 0 } = {}) {
     index,
     size: ordered.length,
     orderedRecordIds: ordered.map((row) => row.recordID),
+  }
+}
+
+/** 腾讯文档智能表默认视图；可用 QQ_DOC_VIEW_ID 覆盖 */
+export const DEFAULT_WISH_POOL_VIEW_ID = 'vQSJ4P'
+
+/**
+ * 许愿池文档链接；传 recordID 时带上 recordId，按钮可以直接落到当前曝光的条目。
+ * 需要 QQ_DOC_FILE_ID / QQ_DOC_SHEET_ID（与模板里的占位符同源）。
+ */
+export function buildWishPoolUrl({ env = process.env, recordID = '' } = {}) {
+  const fileId = env.QQ_DOC_FILE_ID
+  const sheetId = env.QQ_DOC_SHEET_ID
+  if (!fileId || !sheetId) throw new Error('缺少 QQ_DOC_FILE_ID / QQ_DOC_SHEET_ID，无法生成许愿池链接')
+  const viewId = env.QQ_DOC_VIEW_ID || DEFAULT_WISH_POOL_VIEW_ID
+  const base = `https://docs.qq.com/smartsheet/${encodeURIComponent(fileId)}?tab=${encodeURIComponent(sheetId)}&viewId=${encodeURIComponent(viewId)}`
+  return recordID ? `${base}&recordId=${encodeURIComponent(recordID)}` : base
+}
+
+/**
+ * 生成 Markdown 消息下方的内联键盘：一个 action.type=0 的跳转按钮。
+ * 官方限制 label 最多 10 个字符；permission.type=2 表示所有人可点。
+ */
+export function buildWishPoolKeyboard({ url, label = '打开许愿池', id = 'wish_pool' } = {}) {
+  if (!url) throw new Error('buildWishPoolKeyboard 需要 url')
+  return {
+    content: {
+      rows: [
+        {
+          buttons: [
+            {
+              id,
+              render_data: { label: String(label).slice(0, 10), style: 1 },
+              action: {
+                type: 0,
+                permission: { type: 2 },
+                data: url,
+                unsupport_tips: '当前 QQ 版本不支持跳转按钮，请升级',
+              },
+            },
+          ],
+        },
+      ],
+    },
   }
 }
 

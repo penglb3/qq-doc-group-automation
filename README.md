@@ -2,7 +2,7 @@
 
 ## 一期需求：许愿池定时提醒
 **基于 GitHub Actions，定时向多个 QQ 群发送许愿池提醒**。默认用 Markdown，并额外带一条
-「随机曝光」条目（含图片），让非头部条目也有机会被看到；算法与图片链路见下文「随机曝光（Markdown + 图片）」。
+「随机曝光」条目（含图片），让每个条目都有被看到的机会；算法与图片链路见下文「随机曝光（Markdown + 图片）」。
 
 参考 https://github.com/Aik358/dsh-auto-memory 中 /.github/workflows/group-digest.yml 和 .github/scripts/group-digest.mjs ，
 在其基础上扩展了读表、随机轮转和 QQ 素材库图片。
@@ -149,18 +149,19 @@ Settings → Secrets and variables → Actions → **Secrets**：
 ### 文案与链接占位符
 
 - 默认文案在 [.github/messages/xuyuanchi-reminder.md](.github/messages/xuyuanchi-reminder.md)：
-  `{{RANDOM_BODY}}` 由脚本填入随机条目，`{{QQ_DOC_FILE_ID}}` / `{{QQ_DOC_SHEET_ID}}` 运行时注入。
+  `{{RANDOM_BODY}}` 由脚本填入随机条目；文档链接不再写进正文，而是由消息底部的跳转按钮携带。
 - [.github/messages/xuyuanchi-reminder.txt](.github/messages/xuyuanchi-reminder.txt) 是纯文本兜底：
-  `--no-random`、`--text` / `--text-file` 覆盖、以及随机条目生成失败时用。
+  `--no-random`、`--text` / `--text-file` 覆盖、以及随机条目生成失败时用；它仍使用
+  `{{QQ_DOC_FILE_ID}}` / `{{QQ_DOC_SHEET_ID}}` 占位符。
 - 支持 `{{变量名}}` 占位符，运行时从环境变量/Secrets 取值；**缺变量会直接报错退出**，不会把半截链接发出去。
-- 目前 `viewId` 仍是明文（单独一个 viewId 无法定位到文档，不构成可访问链接）；如果也要藏起来，加一个 `QQ_DOC_VIEW_ID` secret，再把模板里 `vQSJ4P` 换成 `{{QQ_DOC_VIEW_ID}}` 即可，脚本无需改动。
+- 按钮 URL 的 `viewId` 默认 `vQSJ4P`，可用 `QQ_DOC_VIEW_ID` 覆盖；纯文本模板里仍写死 `vQSJ4P`，如需完全一致请同时改模板。
 - 公开仓库的 Actions 日志默认对 file/sheet id、`qqbot-media://` 引用打码；本地跑默认显示全文，可用 `--show-text` 强制显示。
 
 可选 **Variables**：`QQ_API_BASE`（默认 `https://api.bot.qq.com`）、`QQ_DOC_API_BASE`（默认 `https://docs.qq.com`）。
 
 ### 随机曝光（Markdown + 图片）
 
-默认每天 3 次提醒各带一条「随机曝光」：从许愿池里剔除每个分区前三后，按 `recordID` 稳定哈希排序、
+默认每天 3 次提醒各带一条「随机曝光」：从许愿池的**全部有效记录**里（只剔除已立项/空名/无类别）按 `recordID` 稳定哈希排序、
 按 slot 轮转选一条，配一张 QQ 素材库图片。每日 slot 总数和当前 slot 编号都可以由外部 cron 传参，
 调整次数不用改代码。消息形态：
 
@@ -173,27 +174,27 @@ Settings → Secrets and variables → Actions → **Secrets**：
 复刻 · 6 人想要
 
 许愿池：可以在这里许愿想要的娃，想要人数多的娃会优先推动饼饼立项开团。
-[打开许愿池](https://docs.qq.com/smartsheet/...)
+（消息底部附带「打开许愿池」跳转按钮，不在正文里放链接）
 ```
 
-#### 为什么不是「剔除前三后等概率随机」
+#### 为什么不是「全表等概率随机」
 
 `Math.random()` 实现最简单、也不需要状态，但它是独立同分布：没有覆盖保证，条目一多就有长尾。
-以 39 条有效记录、剔除 6 条前三后 33 条候选、1 条/天为例：
+以 39 条有效记录、全表候选、1 条/天为例：
 
 | 方案 | 平均最长间隔 | 95 分位最长间隔 | 90 天覆盖率 |
 | --- | --- | --- | --- |
 | 等概率抽样 | 109 天 | 183 天 | 90.4% |
 | 稳定哈希 + 轮转 | 39 天 | 39 天 | 100% |
-| 等概率 + 前三每天变动 | 154.6 天 | 364 天 | 87.2% |
-| 轮转 + 前三每天变动 | 128.9 天 | 347 天 | 96.2% |
+| 等概率 + 候选集每天变动 | 154.6 天 | 364 天 | 87.2% |
+| 轮转 + 候选集每天变动 | 128.9 天 | 347 天 | 96.2% |
 
 （模拟 2000 次；轮转方案在候选集稳定时每条恰好每 N 个 slot 出现一次。）
 
 #### 轮转算法
 
 ```
-候选集 = 有效记录 - 每个分区前三
+候选集 = 有效记录（仅剔除已立项/空名/无类别）
 排序键 = SHA-256("wishpool:v1:" + recordID) 前 16 个 hex 字符
 order  = 候选集按排序键升序
 slot   = 上海日期序号 * slotsPerDay + slotIndex
@@ -205,14 +206,14 @@ slot   = 上海日期序号 * slotsPerDay + slotIndex
 - 不同天始终用 `上海日期序号 * slotsPerDay` 区分；同一天的不同 slot 用 `slotIndex` 区分。
 - 修改 `slotsPerDay` 会让 slot 发生一次相位跳变（某些条目可能提前/延后出现），建议跨天调整。
 
-- `--slots-per-day N --slot-index K`：外部触发用；`slot = 上海日期序号 * N + K`。当前 33 条候选、每天 4 次约 8 天轮完。
-- `--slot day`：每天 1 条（多次提醒重复），33 条约 33 天轮完。
+- `--slots-per-day N --slot-index K`：外部触发用；`slot = 上海日期序号 * N + K`。当前约 40 条候选、每天 4 次约 10 天轮完。
+- `--slot day`：每天 1 条（多次提醒重复），约 40 条约 40 天轮完。
 - `--slot 123`：手动指定绝对 slot（补发/调试）；不能和 `--slots-per-day` / `--slot-index` 同时用。
 - 新条目按哈希插入，不打断已有条目的相对顺序；表格行顺序怎么改都不影响。
 - 同一个 slot 内重跑结果确定且相同，不会因 Actions 重试换一条。
 - **零持久状态**：不写文件、不用 Actions cache、不往文档里加隐藏列；代价是做不到严格「最久未曝光优先」。
   真要做 LRU 得存 `lastShownAt`，会引入 repo 写权限/cache 失效/并发回滚等成本，当前每天几次的频率不值得。
-- 候选与二期结算共用同一套过滤（已立项、空娃名、无类别）和人数口径；前三数量可用 `--top` 调整。
+- 候选与二期结算共用同一套过滤（已立项、空娃名、无类别）和人数口径；**不再剔除榜单前三**——结算只发文字，前三也没有图片渠道，放进随机池也是公平的一部分。
 
 #### 图片：不要直接用腾讯文档 imageUrl
 
@@ -230,6 +231,37 @@ slot   = 上海日期序号 * slotsPerDay + slotIndex
 
 关于敏感信息：`imageUrl` 不携带 `access_token` / `fileID` / `sheetID` / 签名，不是文档访问凭证；
 但它本身是一张图的半公开临时直链（24h 内带 Referer 可取），所以**不把它写进群消息**，只在本机/Actions 内部下载。
+
+#### 跳转按钮
+
+消息用 `msg_type=2`，在 `keyboard` 里挂一个跳转按钮：
+
+```json
+{
+  "keyboard": {
+    "content": {
+      "rows": [{
+        "buttons": [{
+          "id": "wish_pool",
+          "render_data": { "label": "打开许愿池", "style": 1 },
+          "action": {
+            "type": 0,
+            "permission": { "type": 2 },
+            "data": "https://docs.qq.com/smartsheet/...&recordId=rXXXX",
+            "unsupport_tips": "当前 QQ 版本不支持跳转按钮，请升级"
+          }
+        }]
+      }]
+    }
+  }
+}
+```
+
+- `action.type=0` 是跳转按钮，`data` 为目标 URL；`permission.type=2` 表示所有人可点。
+- `render_data.label` 最多 10 个字符，这里用「打开许愿池」。
+- URL 里带 `recordId=<当前曝光条目>`，点按钮会直接落到这一条；也可以只打开表格默认视图。
+- 按钮只挂在 Markdown 消息上；纯文本降级时没有按钮，脚本会在文末补上「打开许愿池：<链接>」。
+- 键盘参数被平台拒绝时（`304061` / `305007` / `40034029` 等）会自动降级为纯文本重发。
 
 #### 开关与降级
 
@@ -408,6 +440,7 @@ node --test .github/scripts/qq-wishpool.test.mjs
 - 文本消息含 URL 一般可用（已在真实群验证 `docs.qq.com` 链接可发）；若遇到 `40054010 不允许发送URL` 需要换文案形式。
 - 群聊 Markdown（`msg_type=2`）已对所有机器人开放，无需模板；图片用 `![说明 #宽px #高px](url)`。
   Markdown 里的图片必须公网可访问，或先用 `qqbot-media://` 上传到素材库；平台会下载转存。
+- 内联键盘（`keyboard`）挂在 Markdown 消息上；按钮 `label` ≤10 字符，跳转按钮 `action.type=0`、`data=URL`；键盘错误会降级纯文本。
 - 腾讯文档图片直链实测 `40034141 图片转存失败`；本仓库已改为上传 QQ 素材库（见「随机曝光」）。
 - 素材库限制：单图 10MB、png/jpeg/gif/webp、单机器人 100 张、90 天滑动有效；脚本会按文件名复用并清理旧素材。
 - Markdown 被拒时脚本会按错误码降级为纯文本重发（`304036/40034124/40034141/40054010/...`）；频控/权限类错误不重发。

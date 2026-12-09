@@ -2,7 +2,7 @@ name: group-digest(许愿池定时提醒)
 
 # 一期：按北京时间 09:24 / 15:47 / 20:23 向 QQ_GROUP_OPENID 里的所有群发送许愿池提醒。
 # 默认 Markdown：固定提醒 + 一条「随机曝光」条目（带 QQ 素材库图片）。
-# 随机条目从许愿池剔除各分区前三后，按 recordID 稳定哈希排序、按 slot 轮转选出，无需持久状态。
+# 随机条目从许愿池全部有效记录（仅剔除已立项/空名/无类别）按 recordID 稳定哈希排序、按 slot 轮转选出，无需持久状态。
 # 每日 slot 数 / 当前 slot 可由外部触发的 inputs（slots_per_day / slot_index）传入，改次数不用改代码。
 #
 # 触发方式（2026-11 起）：GitHub 原生 schedule 实测延迟 6–8 小时、甚至整天 0 次触发

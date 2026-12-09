@@ -30,13 +30,16 @@ export const DEFAULT_CAPTURE_FILE = resolve(REPO_ROOT, '.local', 'qq-openids.jso
  */
 const MARKDOWN_FALLBACK_ERR_CODES = new Set([
   22006, // 消息类型与内容不匹配
+  304061, // 消息内容无效（含键盘参数）
   304036, // 无 Markdown 模板权限
+  305007, // 键盘样式参数错误
   340069, // 消息类型无效
   40034004, // 富媒体信息转存失败
   40034008, // markdown 参数有空值
   40034009, // markdown 参数有换行符
   40034010, // 模板参数含 markdown 语法
   40034011, // 无效的 markdown 内容
+  40034029, // 内联键盘行/列超限
   40034124, // markdown 消息参数错误
   40034127, // 无 markdown 模板权限
   40034141, // 图片转存失败
@@ -92,6 +95,7 @@ export function parseMinMembers(value) {
  * - preflight：先查 allow_proactive_msg，群主没开主动推送的直接跳过（避免 40034105）
  * - dryRun：只预检 + 打印，不发
  * - markdown：传入时优先发 Markdown（msg_type=2）；发送失败且命中可降级错误码时用 fallbackText 重发纯文本
+ * - keyboard：Markdown 消息附带的内联键盘（跳转按钮等）
  * - verifyImage：Markdown 图片转存失败时让整条消息失败（默认 false，图片失败不影响文字）
  * 返回 { results, okCount, blocked, skippedBySize, failed, exitCode }
  */
@@ -101,6 +105,7 @@ export async function broadcastText({
   text,
   markdown = null,
   fallbackText = null,
+  keyboard = null,
   verifyImage = false,
   dryRun = false,
   preflight = true,
@@ -182,6 +187,7 @@ export async function broadcastText({
         token,
         groupOpenid,
         content: markdown,
+        keyboard,
         forceVerifyImageResource: verifyImage,
         log,
       })

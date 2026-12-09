@@ -2,8 +2,9 @@
 /**
  * group-digest.mjs — 一期：定时向多个 QQ 群发送「许愿池提醒」。
  *
- * 默认（推荐）走 Markdown：固定提醒文案 + 一条「随机曝光」条目（带 QQ 素材库图片）。
- * 随机条目从许愿池里剔除各分区前三后，按 recordID 稳定哈希排序、按 slot 轮转选出，
+ * 默认（推荐）走 Markdown：固定提醒文案 + 一条「随机曝光」条目（带 QQ 素材库图片），
+ * 消息底部附带一个 action.type=0 的「打开许愿池」跳转按钮（deep link 到当前条目）。
+ * 随机条目从许愿池全部有效记录（仅剔除已立项/空名/无类别）里按 recordID 稳定哈希排序、按 slot 轮转选出，
  * 不需要任何持久状态；算法细节见 qq-wishpool.mjs。
  *
  * 群列表来自 secrets QQ_GROUP_OPENID（英文逗号分隔，支持任意多个群）；
@@ -27,7 +28,6 @@
  *   --slot-index K     当前 slot 编号（0 开始；N=1 固定 0，N=3 可留空按 09:24/15:47/20:23 推断）
  *   --print-random     打印候选数、slot、轮转位置与完整轮转顺序
  *   --verify-image     Markdown 图片转存失败时让整条消息失败（默认 false）
- *   --top N            剔除每个分区前 N 条（默认 3）
  *   --category-field / --name-field / --count-field / --plusone-field / --status-field / --image-field
  *   --exclude-keyword S / --keep-established / --no-count-creator  同二期结算
  *   --group ID         指定群（可重复，也可逗号分隔），默认取 QQ_GROUP_OPENID
@@ -65,7 +65,8 @@ import { assertDocConfig, readDocConfig } from './qq-doc-smartsheet.mjs'
 import {
   DEFAULT_FIELD_NAMES,
   buildExposureMarkdown,
-  exposureCandidates,
+  buildWishPoolKeyboard,
+  buildWishPoolUrl,
   loadWishPool,
   markdownToPlain,
   pickExposure,
@@ -120,7 +121,6 @@ if (!appId || !appSecret) {
   process.exit(2)
 }
 
-const TOP_N = Math.max(1, Number(args.top ?? 3) || 3)
 const COUNT_CREATOR = !args['no-count-creator']
 const NO_RANDOM = Boolean(args['no-random'])
 const PRINT_RANDOM = Boolean(args['print-random'])
@@ -225,6 +225,9 @@ try {
   console.error(`[digest] ${err.message}`)
   process.exit(2)
 }
+if (args.top !== undefined) {
+  warn('[digest] --top 已不适用于一期随机曝光（不再剔除 topN），参数将被忽略')
+}
 const wantRandom = !override && !NO_RANDOM
 
 /** 取一条随机曝光条目并准备图片；失败由调用方决定是否降级 */
@@ -234,15 +237,15 @@ async function buildRandomBlock({ token: botToken, dryRun: isDryRun }) {
 
   const pool = await loadWishPool(docCfg, {
     fieldNames: FIELD_NAMES,
-    topN: TOP_N,
     countCreator: COUNT_CREATOR,
     excludeKeyword: EXCLUDE_KEYWORD,
     keepEstablished: KEEP_ESTABLISHED,
     tag: 'digest',
     log,
   })
-  const candidates = exposureCandidates(pool.rows, pool.ranked)
-  if (candidates.length === 0) throw new Error('剔除各分区前三后没有候选条目')
+  // 不剔除 topN：结算只发文字，榜单前三也没有图片渠道；只保留已立项/空名/无类别的过滤
+  const candidates = pool.rows
+  if (candidates.length === 0) throw new Error('没有可曝光的有效记录')
 
   const slot = slotIndex({
     mode: SLOT.mode,
@@ -253,6 +256,9 @@ async function buildRandomBlock({ token: botToken, dryRun: isDryRun }) {
   })
   const picked = pickExposure(candidates, { slot })
   const image = pickRowImage(picked.row)
+  // 按钮直接跳到当前曝光的条目（recordId 是稳定行 ID）
+  const wishPoolUrl = buildWishPoolUrl({ recordID: picked.row.recordID })
+  const keyboard = buildWishPoolKeyboard({ url: wishPoolUrl })
 
   let media = null
   if (image && IMAGE_SOURCE !== 'none') {
@@ -284,6 +290,8 @@ async function buildRandomBlock({ token: botToken, dryRun: isDryRun }) {
     picked,
     slot,
     media,
+    wishPoolUrl,
+    keyboard,
     body: buildExposureMarkdown(picked.row, {
       imageUrl: media?.url,
       width: media?.width,
@@ -308,7 +316,7 @@ async function main() {
                 ? '，固定 0'
                 : '，按 3 次提醒时间推断'
           }）`
-  log(`随机条目 : ${wantRandom ? `开启（剔除每分区前 ${TOP_N}；slot=${slotModeLabel}）` : '关闭'}`)
+  log(`随机条目 : ${wantRandom ? `开启（全表有效记录；slot=${slotModeLabel}）` : '关闭'}`)
   log(`图片     : ${IMAGE_SOURCE === 'none' ? '不带图' : IMAGE_SOURCE === 'url' ? '腾讯文档直链（验证用）' : 'QQ 素材库'}`)
 
   let token = ''
@@ -354,7 +362,8 @@ async function main() {
       const template = readTextFile(DEFAULT_MARKDOWN_TEMPLATE, 'Markdown 模板')
       markdown = fillTemplate(template, { vars: { RANDOM_BODY: randomInfo.body } })
       text = markdown
-      fallbackText = markdownToPlainSafe(markdown)
+      // 纯文本降级没有按钮，补上链接，保证还能点进去
+      fallbackText = `${markdownToPlainSafe(markdown)}\n\n打开许愿池：${randomInfo.wishPoolUrl}`
       textFrom = DEFAULT_MARKDOWN_TEMPLATE
     } catch (err) {
       warn(`[digest] 随机条目生成失败，降级为纯文本提醒：${err.message}`)
@@ -377,7 +386,7 @@ async function main() {
   if (randomInfo) {
     const { pool, candidates, picked, slot, media } = randomInfo
     log(
-      `[digest] 随机候选 ${candidates.length} 条（有效 ${pool.rows.length} 条，剔除前三 ${pool.rows.length - candidates.length} 条）；` +
+      `[digest] 随机候选 ${candidates.length} 条（全部有效记录，仅剔除已立项/空名/无类别）；` +
         `slot=${slot}，轮转位置 ${picked.index + 1}/${picked.size}`,
     )
     const mediaLabel = media
@@ -390,6 +399,7 @@ async function main() {
     log(
       `[digest] 选中：${picked.row.category} / ${picked.row.name}（${picked.row.count}人，${picked.row.recordID}）${mediaLabel}`,
     )
+    log(`[digest] 跳转按钮：打开许愿池（type=0，recordId=${picked.row.recordID}）`)
     if (PRINT_RANDOM) {
       const byId = new Map(candidates.map((row) => [row.recordID, row]))
       const order = picked.orderedRecordIds.map((id, i) => `${i + 1}.${byId.get(id)?.name ?? id}`).join(' → ')
@@ -428,6 +438,7 @@ async function main() {
     text,
     markdown,
     fallbackText,
+    keyboard: randomInfo?.keyboard ?? null,
     verifyImage: VERIFY_IMAGE,
     dryRun,
     preflight,

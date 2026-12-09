@@ -8,7 +8,8 @@ import {
   DEFAULT_FIELD_NAMES,
   buildExposureMarkdown,
   buildExposurePlain,
-  exposureCandidates,
+  buildWishPoolKeyboard,
+  buildWishPoolUrl,
   fitImageBox,
   loadWishPool,
   markdownToPlain,
@@ -70,18 +71,6 @@ test('同一个 slot 结果稳定（重跑不换人）', () => {
   assert.equal(a.index, b.index)
 })
 
-test('exposureCandidates 剔除每个分区前三', () => {
-  const rows = makeRows(10)
-  const ranked = [
-    { category: '复刻', total: 5, top: rows.filter((r) => r.category === '复刻').slice(0, 3) },
-    { category: '同人原创', total: 5, top: rows.filter((r) => r.category === '同人原创').slice(0, 3) },
-  ]
-  const candidates = exposureCandidates(rows, ranked)
-  const excluded = new Set(ranked.flatMap((g) => g.top.map((r) => r.recordID)))
-  assert.equal(candidates.length, 4)
-  for (const row of candidates) assert.ok(!excluded.has(row.recordID))
-})
-
 test('slotIndex：上海日期 + 三次提醒的槽位', () => {
   const day = shanghaiDayIndex(new Date('2026-12-06T16:00:00Z')) // 2026-12-07 00:00 上海
   assert.equal(day, Date.UTC(2026, 11, 7) / 86_400_000)
@@ -129,6 +118,33 @@ test('buildExposureMarkdown 带图/不带图', () => {
   assert.ok(!without.includes('!['))
   assert.match(without, /\*\*40cm花园多惠\*\*/)
   assert.equal(buildExposurePlain(row), '随机曝光：40cm花园多惠（复刻，29 人想要）')
+})
+
+test('buildWishPoolUrl 带上 recordId 深链', () => {
+  const url = buildWishPoolUrl({
+    env: { QQ_DOC_FILE_ID: 'FILE', QQ_DOC_SHEET_ID: 'SHEET' },
+    recordID: 'r ABC',
+  })
+  assert.equal(url, 'https://docs.qq.com/smartsheet/FILE?tab=SHEET&viewId=vQSJ4P&recordId=r%20ABC')
+  assert.equal(
+    buildWishPoolUrl({ env: { QQ_DOC_FILE_ID: 'F', QQ_DOC_SHEET_ID: 'S', QQ_DOC_VIEW_ID: 'V2' } }),
+    'https://docs.qq.com/smartsheet/F?tab=S&viewId=V2',
+  )
+  assert.throws(() => buildWishPoolUrl({ env: {} }), /QQ_DOC_FILE_ID/)
+})
+
+test('buildWishPoolKeyboard 是 type=0 的跳转按钮', () => {
+  const kb = buildWishPoolKeyboard({ url: 'https://docs.qq.com/x' })
+  const button = kb.content.rows[0].buttons[0]
+  assert.equal(button.id, 'wish_pool')
+  assert.equal(button.render_data.label, '打开许愿池')
+  assert.equal(button.render_data.style, 1)
+  assert.equal(button.action.type, 0)
+  assert.equal(button.action.permission.type, 2)
+  assert.equal(button.action.data, 'https://docs.qq.com/x')
+  assert.equal(button.action.unsupport_tips, '当前 QQ 版本不支持跳转按钮，请升级')
+  // label 最多 10 个字符
+  assert.equal(buildWishPoolKeyboard({ url: 'u', label: '一二三四五六七八九十十一' }).content.rows[0].buttons[0].render_data.label, '一二三四五六七八九十')
 })
 
 test('markdownToPlain 去掉图片、转换链接', () => {
@@ -225,5 +241,6 @@ test('loadWishPool 归一化、过滤与排序（不调网络）', async () => {
   assert.equal(pool.ranked.length, 1)
   assert.equal(pool.ranked[0].category, '复刻')
   assert.equal(pool.ranked[0].top[0].recordID, 'r1')
-  assert.deepEqual(exposureCandidates(pool.rows, pool.ranked).map((r) => r.recordID), ['r2'])
+  // 随机池包含 topN：r1 是 top1，但仍应在 rows 里
+  assert.deepEqual(pool.rows.map((r) => r.recordID).sort(), ['r1', 'r2'])
 })

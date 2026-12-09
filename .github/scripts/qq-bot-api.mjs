@@ -339,12 +339,14 @@ export function sendGroupText({
 /**
  * 给一个群发 Markdown 消息（msg_type=2）。
  * - 自定义 Markdown 已对群聊开放，无需模板；
+ * - keyboard：内联键盘（Markdown 消息下方按钮），如 action.type=0 的跳转按钮；
  * - forceVerifyImageResource：图片转存失败时整条消息失败（默认 false，图片失败不影响文字）。
  */
 export function sendGroupMarkdown({
   token,
   groupOpenid,
   content,
+  keyboard = null,
   forceVerifyImageResource = false,
   msgId,
   msgSeq,
@@ -366,6 +368,7 @@ export function sendGroupMarkdown({
     buildBody: (seq) => ({
       msg_type: 2,
       markdown,
+      ...(keyboard ? { keyboard } : {}),
       msg_seq: seq,
       ...(msgId ? { msg_id: msgId } : {}),
     }),
